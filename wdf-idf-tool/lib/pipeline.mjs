@@ -43,8 +43,10 @@ export async function ownFromInput({ text, url }) {
  * input: { keyword?, url?, text?, competitors? (Anzahl, Standard 20), urls? (manuelle Konkurrenz-Links) }
  * Liefert ein Projekt-Objekt (noch ohne Auswertung).
  */
-export async function runPipeline(input, { deadlineMs = 45000 } = {}) {
+export async function runPipeline(input, { deadlineMs = 25000, onProgress = async () => {}, background = false } = {}) {
   const start = Date.now();
+  const maxFallback = background ? 12 : 4;
+  await onProgress({ step: "artikel", message: input.url && !input.text ? "Lade deinen Artikel …" : "Bereite Analyse vor …", done: 0, total: 0 });
   const target = Math.min(20, Math.max(3, Number(input.competitors) || 20));
   const own = await ownFromInput(input);
 
@@ -70,7 +72,8 @@ export async function runPipeline(input, { deadlineMs = 45000 } = {}) {
     candidates = manual.map((url, i) => ({ rank: i + 1, url, domain: hostOf(url), title: "", blocked: blockReason(url) }));
   } else {
     // Google-Ergebnisse und Suchvolumen-Verlauf parallel holen
-    const [serp, ov] = await Promise.all([fetchSerp(keyword, { ownDomains }), keywordOverview(keyword).catch((err) => (console.log("Keyword-Overview fehlgeschlagen:", err.message), null))]);
+    await onProgress({ step: "google", message: background ? `Google-Abfrage für „${keyword}“ (echte Adressen werden aufgelöst, ca. 40–90 Sekunden) …` : `Google-Abfrage für „${keyword}“ …`, done: 0, total: 0 });
+    const [serp, ov] = await Promise.all([fetchSerp(keyword, { ownDomains, resolveGoto: background }), keywordOverview(keyword).catch((err) => (console.log("Keyword-Overview fehlgeschlagen:", err.message), null))]);
     candidates = serp.results;
     cost = serp.cost + (ov?.cost || 0);
     insights = { ...serp.insights, trend: ov?.trend || null };
@@ -83,8 +86,10 @@ export async function runPipeline(input, { deadlineMs = 45000 } = {}) {
 
   // Seiten parallel laden, bis genug passende Texte da sind oder die Zeit knapp wird
   const queue = competitors.filter((c) => c.status === "pending");
-  let next = 0;
+  let next = 0, processed = 0;
   const usedCount = () => competitors.filter((c) => c.status === "used").length;
+  const report = () => onProgress({ step: "seiten", message: `Lade Vergleichsseiten … ${usedCount()} von ${target} passend`, done: Math.min(usedCount(), target), total: target });
+  await report();
   const worker = async () => {
     while (next < queue.length && usedCount() < target && Date.now() - start < deadlineMs) {
       const c = queue[next++];
@@ -96,12 +101,15 @@ export async function runPipeline(input, { deadlineMs = 45000 } = {}) {
         Object.assign(c, { title: ex.title || c.title, h1: ex.h1, h2: ex.h2, text: ex.text, images: ex.images, lists: ex.lists, tables: ex.tables, published: ex.published, modified: ex.modified });
         if (body.finalUrl && !/google\./.test(new URL(body.finalUrl).hostname)) Object.assign(c, { url: body.finalUrl, domain: hostOf(body.finalUrl) });
         const words = analyzeText(ex.text, false).total;
-        if (ex.isShop) Object.assign(c, { status: "filtered", reason: "Shop-/Produktseite" });
+        if (ex.lang === "en") Object.assign(c, { status: "filtered", reason: "Nicht deutschsprachig" });
+        else if (ex.isShop) Object.assign(c, { status: "filtered", reason: `Shop-/Herstellerseite (${ex.shopSignals.priceHits} Preise, ${ex.shopSignals.commerceHits} Kauf-Hinweise)` });
         else if (words < MIN_WORDS) Object.assign(c, { status: "filtered", reason: `Zu wenig Text (${words} Wörter)` });
         else Object.assign(c, { status: "used", words });
       } catch (err) {
         Object.assign(c, { status: "error", reason: err.message || "Fehler beim Laden" });
       }
+      processed++;
+      await report();
     }
   };
   await Promise.all(Array.from({ length: CONCURRENCY }, worker));
@@ -109,13 +117,14 @@ export async function runPipeline(input, { deadlineMs = 45000 } = {}) {
   // Ersatz-Abruf über DataForSEO für blockierte/JavaScript-Seiten, wenn noch Seiten fehlen
   const retry = competitors
     .filter((c) => c.status === "error" || (c.status === "filtered" && /^Zu wenig Text/.test(c.reason || "")))
-    .slice(0, MAX_FALLBACK);
+    .slice(0, maxFallback);
   let fallbackUsed = 0;
   if (usedCount() < target && retry.length && Date.now() - start < deadlineMs) {
     let j = 0;
     const fbWorker = async () => {
-      while (j < retry.length && usedCount() < target && Date.now() - start < deadlineMs + 8000) {
-        const c = retry[j++];
+      while (j < retry.length && usedCount() < target && Date.now() - start < deadlineMs + (background ? 60000 : 3000)) {
+        const c = retry[j++]; // erst Seite reservieren, dann warten – sonst überholen sich parallele Abrufe
+        await onProgress({ step: "ersatz", message: `Lade blockierte Seiten über DataForSEO … ${usedCount()} von ${target} passend`, done: Math.min(usedCount(), target), total: target });
         const before = c.reason;
         try {
           fallbackUsed++;

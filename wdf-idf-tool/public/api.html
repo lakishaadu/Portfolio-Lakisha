@@ -25,7 +25,8 @@
     <h2 style="margin-top:0">Kurzfassung für Agenten</h2>
     <ol>
       <li>Jede Anfrage braucht den Header <code>Authorization: Bearer &lt;BOT_API_KEY&gt;</code>. Den Schlüssel bekommst du von der Person, die dich einsetzt.</li>
-      <li><code>POST /api/v1/analyze</code> mit <code>{"keyword": "…", "text": "…"}</code> oder <code>{"url": "https://…"}</code>. Die Antwort kommt nach ca. 20–60 Sekunden (Timeout im Client auf mindestens 70 s stellen).</li>
+      <li><code>POST /api/v1/analyze</code> mit <code>{"keyword": "…", "text": "…"}</code> oder <code>{"url": "https://…"}</code>. Antwort sofort: <code>{"jobId", "pollUrl"}</code> (HTTP 202). Die Analyse läuft im Hintergrund (meist 1–3 Minuten).</li>
+      <li>Alle 15 Sekunden <code>GET pollUrl</code> (= <code>/api/v1/jobs/{jobId}</code>): <code>status</code> ist <code>running</code> (HTTP 202, mit <code>progress.message</code>), <code>done</code> (HTTP 200, vollständiges Ergebnis wie unten) oder <code>error</code> (HTTP 422, <code>error</code> erklärt warum).</li>
       <li>Arbeite <code>report.missing</code> und <code>report.tooFew</code> in den Text ein (Feld <code>action</code> sagt, wie oft).</li>
       <li>Überarbeiteten Text kostenlos prüfen: <code>POST /api/v1/projects/{projectId}/recheck</code> mit <code>{"text": "…"}</code>.</li>
     </ol>
@@ -46,10 +47,14 @@
 <pre><code>curl -X POST "$BASE/api/v1/analyze" \
   -H "Authorization: Bearer $BOT_API_KEY" \
   -H "Content-Type: application/json" \
-  --max-time 90 \
-  -d '{"keyword": "weihnachten alleine", "text": "Weihnachten alleine …"}'</code></pre>
+  -d '{"keyword": "weihnachten alleine", "text": "Weihnachten alleine …"}'
+# → 202 {"jobId": "…", "status": "running", "pollUrl": "…/api/v1/jobs/…", "retryAfterSeconds": 15}
 
-  <h2>2. Antwort (gekürzt)</h2>
+# Ergebnis abholen (wiederholen, bis status = done oder error)
+curl -H "Authorization: Bearer $BOT_API_KEY" "$BASE/api/v1/jobs/JOB_ID"</code></pre>
+  <p>Warum im Hintergrund: Google liefert Ergebnis-Links verschlüsselt; das Auflösen der echten Adressen und das Laden von bis zu 20 Vergleichsseiten dauert länger, als eine einzelne Web-Anfrage offen bleiben darf.</p>
+
+  <h2>2. Antwort bei <code>status: "done"</code> (gekürzt)</h2>
 <pre><code>{
   "projectId": "3f2c…",
   "projectUrl": "https://…/#projekt=3f2c…",

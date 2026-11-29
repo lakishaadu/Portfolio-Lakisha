@@ -138,8 +138,14 @@ function targetStats(countsPerComp, totals, L) {
   if (hi - lo < 1 && hi >= 3) hi = lo + 1; // kleine Spanne statt Scheingenauigkeit
   const target = Math.max(1, Math.round(toCount(avgW)));
   const maxF = Math.max(hi, Math.floor(toCount(maxW)));
-  return { avgW, maxW, lo, hi, target, maxF };
+  return { avgW, maxW, lo, hi, target, maxF, users };
 }
+
+/** Anteil der stärksten Seite an allen Vorkommen (1 = kommt nur von einer Seite). */
+const dominanceOf = (per) => {
+  const sum = per.reduce((a, b) => a + b, 0);
+  return sum ? Math.max(...per) / sum : 0;
+};
 
 /**
  * own: {counts,total} | null, comps: [{counts,total}], opts: {limit, minCoverage (%), plannedWords, minLength, keyword}
@@ -178,13 +184,21 @@ export function compute(own, comps, opts) {
       key: t, term: forms[0] || t, forms: forms.slice(0, 5), used, usedShare: used / comps.length, idf: i,
       avg: st.avgW * i, max: st.maxW * i, own: own ? wdf(fOwn, own.total) * i : 0, fOwn,
       target: st.target, lo: st.lo, hi: st.hi, maxF: st.maxF, avgCount: per.reduce((a, b) => a + b, 0) / comps.length,
+      dominance: dominanceOf(per), usersAtL: st.users,
     });
   }
   rows.sort((a, b) => b.avg - a.avg);
   const all = dedupe(rows);
   classifyRows(all, comps, opts.keyword);
   const topic = buildFamilies(all.filter((r) => !r.generic), own, comps, totals, L, idf);
-  for (const r of topic) r.priority = priorityOf(r.usedShare);
+  const kwStems = new Set(keywordStems(opts.keyword));
+  for (const r of topic) {
+    r.priority = priorityOf(r.usedShare);
+    // Kernbegriff: Teil des Keywords oder von fast allen Top-Seiten genutzt (z. B. „Erbrechen“ bei Magenverstimmung)
+    r.core = r.key.split(" ").some((p) => kwStems.has(p)) || (r.usedShare >= 0.75 && (r.keyness ?? 0) >= 20);
+    // großzügigere Obergrenze, aber keine unsinnig breite Spanne („1–9×“)
+    if (r.core && r.usersAtL?.length) r.hi = Math.max(r.hi, Math.min(Math.round(quantile(r.usersAtL, 0.9)), Math.max(r.lo * 3, r.lo + 5)));
+  }
   // Sortierung: Priorität (wie viele Seiten nutzen den Begriff) und Gewicht; Wortgruppen leicht bevorzugt
   const score = (r) => r.avg * (r.key.includes(" ") ? 1.15 : 1) * (0.5 + r.usedShare);
   topic.sort((a, b) => score(b) - score(a));
@@ -252,6 +266,7 @@ function buildFamilies(rows, own, comps, totals, L, idf) {
       fOwn,
       target: st.target, lo: st.lo, hi: st.hi, maxF: st.maxF,
       avgCount: per.reduce((a, b) => a + b, 0) / comps.length,
+      dominance: dominanceOf(per), usersAtL: st.users,
     });
   }
   return out;
@@ -261,7 +276,7 @@ export function status(r, hasOwn) {
   if (!hasOwn) return { key: "plan" };
   if (r.fOwn === 0) return { key: "missing" };
   // „Zu oft“ nur bei deutlicher Überoptimierung: über dem stärksten Konkurrenten, mind. doppelt und 3 über der Spanne
-  if (r.fOwn > Math.max(r.maxF, r.hi * 2, r.hi + 3)) return { key: "over" };
+  if (r.core ? r.fOwn > Math.max(r.maxF * 1.25, r.hi * 3) : r.fOwn > Math.max(r.maxF, r.hi * 2, r.hi + 3)) return { key: "over" };
   if (r.fOwn < r.lo) return { key: "low" };
   return { key: "ok" };
 }
@@ -359,8 +374,21 @@ export function classifyRows(rows, comps, keyword = "") {
       const boiler = parts.some((p) => BOILER_STEMS().has(p));
       const anyTopic = parts.some((p, i) => !partGeneric(p, i));
       const anchor = parts.some((p) => kwStems.has(p) || isNoun(p) === true);
-      r.generic = boiler || !anyTopic || !anchor;
+      // „Katze möglicherweise“, „folgende Tabelle“: ein Füllwort-Bestandteil macht die Gruppe wertlos
+      const fillerPart = parts.some((p, i) => !kwStems.has(p) && (gs.has(p) || STOP.has(surfaces[i] || "") || (isNoun(p) !== true && k(p) < KEYNESS_MIN * 2)));
+      r.generic = boiler || !anyTopic || !anchor || fillerPart;
       r.reason = r.generic ? "allgemeine Wortgruppe" : null;
+    }
+  }
+  // Einseitig: Begriff kommt fast nur von EINER Seite (z. B. Produktlinie eines Futterherstellers)
+  for (const r of rows) {
+    if (r.key.split(" ").some((p) => kwStems.has(p))) continue; // Keyword-Teile nie
+    const d = r.dominance ?? 0;
+    const parts = r.key.split(" ");
+    const unknownWord = parts.some((p) => !general().has(p)); // z. B. „Digest“, „Integra“ – typische Produkt-/Markennamen
+    if ((unknownWord && d >= 0.75 && r.usedShare < 0.8) || (d >= 0.9 && r.usedShare <= 0.5)) {
+      r.generic = true;
+      r.reason = "einseitig (stammt fast nur von einer Seite – z. B. Marke/Produkt)";
     }
   }
   return rows;

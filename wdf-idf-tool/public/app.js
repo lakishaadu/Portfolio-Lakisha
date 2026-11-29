@@ -161,19 +161,55 @@ function confirmKeyword() {
   return runAnalysis({ keyword: kw, url: state.pendingLink.url });
 }
 
+/** Fortschrittsbalken anzeigen/aktualisieren */
+function showProgress(p) {
+  const box = $("#progress");
+  if (!p) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const pct = p.total ? Math.round((p.done / p.total) * 100) : null;
+  $("#progress-bar").style.width = pct == null ? "100%" : `${Math.max(4, pct)}%`;
+  $("#progress-bar").classList.toggle("indeterminate", pct == null);
+  $("#progress-msg").textContent = p.message || "Analyse läuft …";
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 async function runAnalysis(input) {
   const urls = [...new Set($("#manual-urls").value.split(/\s+/).filter((s) => /^https?:\/\//i.test(s)))];
-  busy(true, `Google-Abfrage und Analyse für „${input.keyword}“`);
+  $("#run").disabled = true;
+  $("#kw-go").disabled = true;
+  setStatus("");
+  const t0 = Date.now();
+  showProgress({ message: "Analyse wird gestartet …" });
   try {
-    const { project } = await api("/api/analyze", { method: "POST", body: { ...input, competitors: Number($("#ncomp").value), urls: urls.length ? urls : undefined } });
-    busy(false);
+    const { jobId } = await api("/api/analyze", { method: "POST", body: { ...input, competitors: Number($("#ncomp").value), urls: urls.length ? urls : undefined } });
+    // Im Hintergrund läuft die Analyse; Fortschritt abfragen
+    let job;
+    for (;;) {
+      await sleep(2500);
+      job = await api(`/api/jobs/${jobId}`);
+      const secs = Math.round((Date.now() - t0) / 1000);
+      showProgress({ ...(job.progress || {}), message: `${job.progress?.message || "Analyse läuft …"} (${secs} s)` });
+      if (job.status === "done") break;
+      if (Date.now() - t0 > 15 * 60 * 1000) throw new Error("Die Analyse dauert ungewöhnlich lange. Bitte später unter „Meine Projekte“ nachsehen.");
+    }
+    const project = await api(`/api/projects/${job.projectId}`);
+    showProgress(null);
+    $("#run").disabled = false;
+    $("#kw-go").disabled = false;
     setStatus("");
     $("#kw-confirm").hidden = true;
     loadIntoUi(project);
     loadProjectList();
   } catch (err) {
-    busy(false);
+    showProgress(null);
+    $("#run").disabled = false;
+    $("#kw-go").disabled = false;
     setStatus(err.message, true);
+    loadProjectList();
     // Bei zu wenigen Seiten trotzdem zeigen, warum
     if (err.data?.project) {
       state.project = err.data.project;

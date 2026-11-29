@@ -9,7 +9,9 @@ import { runPipeline, loadArticle, ownFromInput, UserError } from "../../lib/pip
 import { suggestKeywords } from "../../lib/extract.mjs";
 import { dfsConfigured } from "../../lib/serp.mjs";
 import { listProjects, getProject, saveProject, deleteProject } from "../../lib/store.mjs";
-import { evaluate, termTable } from "../../public/report.js";
+import { evaluate } from "../../public/report.js";
+import { forStorage, historyEntry, botResponse } from "../../lib/projectutil.mjs";
+import { createJob, getJob } from "../../lib/jobs.mjs";
 import { env } from "../../lib/env.mjs";
 
 const json = (body, status = 200, headers = {}) =>
@@ -22,44 +24,6 @@ const readJson = async (req) => {
     throw new UserError("Ungültiger JSON-Body.");
   }
 };
-
-// Für die Speicherung: abgeleitete Zählungen weglassen
-const strip = (o) => {
-  if (!o) return o;
-  const { counts, forms, total, ...rest } = o;
-  return rest;
-};
-const forStorage = (p) => ({ ...p, own: strip(p.own), competitors: (p.competitors || []).map(strip) });
-
-function historyEntry(ev) {
-  return {
-    date: new Date().toISOString(),
-    score: ev.score,
-    words: ev.own?.total ?? null,
-    missing: ev.report.missing.length,
-    low: ev.report.tooFew.length,
-    over: ev.report.tooMany.length,
-  };
-}
-
-/** Kompakte Antwort für Bots */
-function botResponse(project, ev, req) {
-  const origin = new URL(req.url).origin;
-  return {
-    projectId: project.id,
-    projectUrl: `${origin}/#projekt=${project.id}`,
-    keyword: project.keyword,
-    keywordWasDetected: !!project.autoKeyword,
-    keywordSuggestions: project.suggestions || [],
-    report: ev.report,
-    googleInsights: project.insights || null,
-    terms: termTable(ev.rows, ev.comps.length),
-    competitors: project.competitors.map((c) => ({ rank: c.rank, url: c.url, title: c.title, status: c.status, reason: c.reason || undefined, words: c.words })),
-    costUsd: project.cost,
-    history: project.history || [],
-  };
-}
-
 
 /* ---------- Recherche-Ergebnisse zwischenspeichern (spart Kosten) ---------- */
 const researchStore = () => getStore({ name: "research", consistency: "strong" });
@@ -108,17 +72,29 @@ async function aiOverviewSummary() {
 
 async function analyze(req, who, compact) {
   const input = await readJson(req);
-  const project = await runPipeline(input);
-  if (project.own?.kind === "url") project.publishedUrl = project.own.url;
-  const ev = evaluate(project);
-  if (!ev.ok) {
-    // Trotzdem zurückgeben, damit man sieht, warum
-    return json({ error: "Weniger als 2 passende Konkurrenz-Seiten gefunden.", ...(!compact ? { project: forStorage(project) } : { competitors: project.competitors.map((c) => ({ rank: c.rank, url: c.url, status: c.status, reason: c.reason })) }) }, 422);
+  if (!String(input.keyword || "").trim() && !String(input.url || "").trim()) throw new UserError("Bitte ein Keyword angeben (oder einen Link zu deinem Artikel).");
+  const job = await createJob(input, who);
+  const origin = new URL(req.url).origin;
+  // Hintergrund-Funktion anstoßen (antwortet sofort mit 202)
+  const r = await fetch(`${origin}/api/internal/analyze-run`, { method: "POST", headers: { "x-internal-token": internalToken(), "content-type": "application/json" }, body: JSON.stringify({ jobId: job.id }) }).catch((e) => ({ ok: false, status: 0, e }));
+  if (!(r.ok || r.status === 202)) throw new UserError("Die Analyse konnte nicht gestartet werden. Bitte gleich noch einmal versuchen.", 503);
+  const poll = `${origin}/api/${compact ? "v1/" : ""}jobs/${job.id}`;
+  return json({ jobId: job.id, status: "running", pollUrl: poll, retryAfterSeconds: 15, message: "Analyse läuft im Hintergrund (ca. 1–3 Minuten). Ergebnis unter pollUrl abrufen." }, 202);
+}
+
+async function jobStatus(req, id, compact) {
+  const job = await getJob(id);
+  if (!job) return json({ error: "Auftrag nicht gefunden." }, 404);
+  const base = { jobId: job.id, status: job.status, progress: job.progress, error: job.error, projectId: job.projectId || null };
+  if (job.status !== "done") {
+    // Bei Fehlern mit Projekt: Konkurrenz-Liste mitgeben, damit man sieht, warum
+    if (job.status === "error" && job.projectId && !compact) base.project = await getProject(job.projectId);
+    return json(base, job.status === "error" ? 422 : 202);
   }
-  project.history = ev.own ? [historyEntry(ev)] : [];
-  project.source = who === "bot" ? "bot" : "web";
-  const saved = await saveProject(forStorage(project));
-  return compact ? json(botResponse(saved, ev, req)) : json({ project: saved });
+  if (!compact) return json(base);
+  const p = await getProject(job.projectId);
+  const ev = evaluate(p);
+  return json({ ...base, ...botResponse(p, ev, new URL(req.url).origin) });
 }
 
 async function recheck(req, id, compact) {
@@ -137,7 +113,7 @@ async function recheck(req, id, compact) {
   if (!last || last.score !== entry.score || last.words !== entry.words) project.history.push(entry);
   if (last) ev.report.previousScore = last.score;
   const saved = await saveProject(forStorage(project));
-  return compact ? json(botResponse(saved, ev, req)) : json({ project: saved });
+  return compact ? json(botResponse(saved, ev, new URL(req.url).origin)) : json({ project: saved });
 }
 
 export default async (req, context) => {
@@ -184,6 +160,8 @@ export default async (req, context) => {
     // Analyse
     if (path === "/api/analyze" && method === "POST") return await analyze(req, who, false);
     if (path === "/api/v1/analyze" && method === "POST") return await analyze(req, who, true);
+    m = path.match(/^\/api\/(v1\/)?jobs\/([\w-]+)$/);
+    if (m && method === "GET") return await jobStatus(req, m[2], !!m[1]);
 
 
     // ---- Einstellungen & Kosten ----
@@ -245,7 +223,7 @@ export default async (req, context) => {
         if (!p) return json({ error: "Projekt nicht gefunden." }, 404);
         if (!v1) return json(p);
         const ev = evaluate(p);
-        return ev.ok ? json(botResponse(p, ev, req)) : json({ error: "Projekt hat zu wenige Konkurrenz-Seiten." }, 422);
+        return ev.ok ? json(botResponse(p, ev, new URL(req.url).origin)) : json({ error: "Projekt hat zu wenige Konkurrenz-Seiten." }, 422);
       }
       if (method === "PUT" && !v1) {
         const body = await readJson(req);

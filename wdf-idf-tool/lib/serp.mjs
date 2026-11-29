@@ -145,8 +145,10 @@ async function resolveUrl(rawUrl) {
  * Google-Ergebnisse (google.de, Deutsch, Desktop) inkl. Nutzerfragen, KI-Übersicht und Featured Snippet.
  * ownDomains: eigene Domains, um die eigene Position zu finden.
  */
-export async function fetchSerp(keyword, { depth = 50, ownDomains = [], area = "analyse", resolveAll = true } = {}) {
-  const { result, cost } = await dfsLive("/v3/serp/google/organic/live/advanced", { keyword, location_code: 2276, language_code: "de", device: "desktop", depth }, { area });
+export async function fetchSerp(keyword, { depth = 50, ownDomains = [], area = "analyse", resolveAll = true, resolveGoto = false } = {}) {
+  // resolveGoto: DataForSEO löst Googles verschlüsselte Links (google.com/goto?…) selbst auf – dauert laut DataForSEO mind. 40 s länger
+  const task = { keyword, location_code: 2276, language_code: "de", device: "desktop", depth, ...(resolveGoto ? { resolve_goto_urls: true } : {}) };
+  const { result, cost } = await dfsLive("/v3/serp/google/organic/live/advanced", task, { area, timeoutMs: resolveGoto ? 180000 : 40000 });
   const all = result?.items || [];
   const organic = all.filter((i) => i.type === "organic" && i.url);
   console.log(`SERP „${keyword}“: ${organic.length} organische Treffer. Beispiele:`, JSON.stringify(organic.slice(0, 2).map((i) => ({ url: i.url, domain: i.domain, breadcrumb: i.breadcrumb }))));

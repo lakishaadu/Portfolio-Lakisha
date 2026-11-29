@@ -40,7 +40,18 @@ export function extract(html) {
   // Satzgrenzen an Blockelementen, damit keine Wortgruppen über Absätze hinweg entstehen
   $$("p,li,h1,h2,h3,h4,h5,h6,td,th,div,br,dt,dd,blockquote,figcaption", root).forEach((n) => n.append(" . "));
   const text = clean(root.textContent);
-  return { title, desc, h1, h2, text, images, lists, tables, published, modified, isShop: (productSchema && cartHits > 0) || cartHits >= 2, noindex: /noindex/i.test(robots) };
+  // Sprache grob erkennen: Anteil typischer deutscher vs. englischer Funktionswörter
+  const lw = text.toLowerCase().match(/[a-zäöüß]+/g) || [];
+  const DE = new Set("der die das und ist nicht mit sich auch auf für ein eine zu den von im dem bei oder wenn ihre deine sie".split(" "));
+  const EN = new Set("the and is are with for of to in that this your you it be can on not or".split(" "));
+  let de = 0, en = 0;
+  for (const w of lw) { if (DE.has(w)) de++; else if (EN.has(w)) en++; }
+  const lang = de + en < 20 ? "unbekannt" : de >= en ? "de" : "en";
+  // Shop-/Herstellerseiten: Preise und Kauf-Wörter im Artikeltext
+  const priceHits = (text.match(/\d+[.,]\d{2}\s?(€|eur\b)|€\s?\d+[.,]\d{2}/gi) || []).length;
+  const commerceHits = (text.match(/inkl\.?\s*mwst|zzgl\.?\s*versand|grundpreis|in den warenkorb|lieferzeit|sofort lieferbar|auf lager|jetzt kaufen|jetzt bestellen|zum produkt|zum shop|unverbindliche preisempfehlung|\buvp\b|versandkostenfrei|artikelnummer|art\.-nr/gi) || []).length;
+  const isShop = (productSchema && (cartHits > 0 || priceHits > 0)) || cartHits >= 2 || (priceHits >= 3 && commerceHits >= 2) || commerceHits >= 4;
+  return { title, desc, h1, h2, text, lang, images, lists, tables, published, modified, isShop, shopSignals: { priceHits, commerceHits, cartHits, productSchema }, noindex: /noindex/i.test(robots) };
 }
 
 /** Schlägt anhand von URL, Title, H1 und häufigen Wortgruppen das Haupt-Keyword eines Artikels vor. */
