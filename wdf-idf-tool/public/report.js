@@ -1,14 +1,16 @@
 // Gemeinsame Auswertung für Browser UND Server/Bot – so bekommen beide exakt dasselbe Ergebnis.
-import { analyzeText, compute, coverageScore, lengthStats, median, termKey } from "./analysis.js";
+import { analyzeText, compute, coverageScore, lengthStats, median, keywordMatches, exampleSentences } from "./analysis.js";
 
 export const DEFAULT_OPTS = { bigrams: true, limit: 50, minCoverage: 30, plannedWords: 1500 };
+export const MIN_GOOD_BASIS = 8;
 
+const span = (r) => (r.lo === r.hi ? `${r.lo}×` : `${r.lo}–${r.hi}×`);
 export const ACTION_TXT = {
-  missing: (r) => `${r.target}× einbauen`,
-  low: (r) => `+${r.status.diff}× ergänzen`,
-  over: (r) => `${Math.abs(r.status.diff)}× reduzieren`,
-  ok: () => "passt",
-  plan: (r) => `ca. ${r.target}× verwenden`,
+  missing: (r) => `${span(r)} einbauen`,
+  low: (r) => `auf ${span(r)} erhöhen (du: ${r.fOwn}×)`,
+  over: (r) => `auf ${span(r)} reduzieren (du: ${r.fOwn}×)`,
+  ok: (r) => `passt (${r.fOwn}×)`,
+  plan: (r) => `${span(r)} verwenden`,
 };
 
 /** Wertet ein Projekt aus (Konkurrenz-Texte + eigener Text) und liefert Begriffe + Bericht. */
@@ -29,60 +31,86 @@ export function evaluate(project, options = {}) {
   return { ok: true, comps, own, rows, len, h2median, score, report };
 }
 
-function countKeyword(own, kw) {
-  const words = kw.split(/\s+/).filter(Boolean);
-  if (words.length <= 2) {
-    const n = own.counts.get(termKey(kw)) || 0;
-    if (n) return n;
-  }
-  return own.text.toLowerCase().split(kw).length - 1;
+/** Wie belastbar ist die Vergleichsbasis? */
+export function basisInfo(n) {
+  if (n >= MIN_GOOD_BASIS) return { count: n, level: "good", message: `Solide Basis: ${n} Vergleichsseiten.` };
+  if (n >= 5)
+    return { count: n, level: "thin", message: `Dünne Basis: nur ${n} Vergleichsseiten. Die Empfehlungen sind eine grobe Orientierung – nimm unter „Konkurrenz“ ggf. aussortierte Seiten wieder rein.` };
+  return { count: n, level: "weak", message: `Sehr dünne Basis: nur ${n} Vergleichsseiten. Die Empfehlungen schwanken stark – bitte nicht Zahl für Zahl abarbeiten. Tipp: unter „Erweitert“ eigene Konkurrenz-Links ergänzen.` };
 }
 
 export function buildReport({ keyword, own, comps, rows, len, h2median, score, history }) {
-  const kw = String(keyword || "").toLowerCase().trim();
   const topic = rows.filter((r) => !r.generic);
   const byStatus = (k) => topic.filter((r) => r.status.key === k);
-  const term = (r) => ({ term: r.term, forms: r.forms, usedBy: `${r.used}/${comps.length}`, yourCount: r.fOwn, target: r.target, action: ACTION_TXT[r.status.key](r) });
+  const PRIO = { hoch: 0, mittel: 1, niedrig: 2 };
+  const byPrio = (list) => [...list].sort((a, b) => PRIO[a.priority] - PRIO[b.priority] || b.usedShare - a.usedShare);
+  const term = (r, withExamples = false) => ({
+    term: r.term,
+    forms: r.forms,
+    variants: r.variants || [],
+    usedBy: `${r.used}/${comps.length}`,
+    priority: r.priority,
+    yourCount: r.fOwn,
+    targetMin: r.lo,
+    targetMax: r.hi,
+    action: ACTION_TXT[r.status.key](r),
+    ...(withExamples ? { examples: exampleSentences(comps, r, 2) } : {}),
+  });
   const prev = history.length > 1 ? history[history.length - 2] : null;
 
+  // Checks mit drei Stufen: ok (grün), warn (gelb), no (rot)
   const checks = [];
+  const add = (level, label, value) => checks.push({ ok: level !== "no", level, label, value });
   if (own) {
-    const n = countKeyword(own, kw);
-    checks.push({ ok: n > 0, label: `Keyword „${keyword}“ kommt im Text vor`, value: n ? `${n}× (inkl. Wortformen)` : "fehlt" });
-    const first = own.text.toLowerCase().split(/\s+/).slice(0, 100).join(" ");
-    const firstOk = first.includes(kw) || kw.split(/\s+/).every((w) => first.includes(w.slice(0, Math.max(4, w.length - 2))));
-    checks.push({ ok: firstOk, label: "Keyword in den ersten 100 Wörtern", value: firstOk ? "ja" : "nein" });
-    checks.push({ ok: own.total >= len.low, label: `Textlänge (Empfehlung ${len.low.toLocaleString("de-DE")}–${len.high.toLocaleString("de-DE")} Wörter)`, value: `${own.total.toLocaleString("de-DE")} Wörter` });
+    const n = keywordMatches(own.text, keyword);
+    add(n > 0 ? "ok" : "no", `Keyword „${keyword}“ kommt im Text vor`, n ? `${n}× (inkl. natürlicher Varianten)` : "fehlt");
+    const first100 = own.text.split(/\s+/).slice(0, 100).join(" ");
+    const firstOk = keywordMatches(first100, keyword) > 0;
+    add(firstOk ? "ok" : "warn", "Keyword in den ersten 100 Wörtern", firstOk ? "ja" : "nein");
+    const lenLevel = own.total >= len.low ? "ok" : own.total >= len.low * 0.85 ? "warn" : "no";
+    add(lenLevel, `Textlänge (Orientierung: Median ${len.median.toLocaleString("de-DE")} Wörter, gut ab ${len.low.toLocaleString("de-DE")})`, `${own.total.toLocaleString("de-DE")} Wörter${lenLevel === "warn" ? " – fast" : ""}`);
     const h2n = (own.h2 || []).length;
-    checks.push({ ok: h2n >= Math.max(2, h2median - 2), label: `Zwischenüberschriften (Konkurrenz Ø ${h2median})`, value: own.kind === "text" ? `ca. ${h2n} erkannt` : `${h2n} H2` });
+    const h2min = Math.max(2, h2median - 2);
+    add(h2n >= h2min ? "ok" : h2n >= h2min - 1 ? "warn" : "no", `Zwischenüberschriften (Konkurrenz Ø ${h2median})`, own.kind === "text" ? `ca. ${h2n} erkannt` : `${h2n} H2`);
     if (own.kind === "url") {
-      checks.push({ ok: (own.title || "").toLowerCase().includes(kw), label: "Keyword im Seitentitel (Title)", value: own.title ? "" : "kein Title" });
-      checks.push({ ok: (own.h1 || "").toLowerCase().includes(kw), label: "Keyword in der Hauptüberschrift (H1)", value: own.h1 ? "" : "keine H1" });
-      checks.push({ ok: (own.desc || "").toLowerCase().includes(kw), label: "Keyword in der Meta-Description", value: own.desc ? "" : "keine Description" });
+      const inTitle = keywordMatches(own.title, keyword) > 0, inH1 = keywordMatches(own.h1, keyword) > 0, inDesc = keywordMatches(own.desc, keyword) > 0;
+      add(inTitle ? "ok" : "no", "Keyword im Seitentitel (Title)", own.title ? "" : "kein Title");
+      add(inH1 ? "ok" : "warn", "Keyword in der Hauptüberschrift (H1)", own.h1 ? "" : "keine H1");
+      add(inDesc ? "ok" : "warn", "Keyword in der Meta-Description", own.desc ? "" : "keine Description");
     }
   }
 
   const todo = topic.filter((r) => r.status.key === "missing" || r.status.key === "low").length;
+  const basis = basisInfo(comps.length);
   let verdict;
-  if (!own) verdict = { level: "plan", headline: "Schreibvorlage", text: `Noch kein eigener Text: Plane etwa ${len.median.toLocaleString("de-DE")} Wörter und arbeite die Begriffe ein.` };
+  if (!own) verdict = { level: "plan", headline: "Schreibvorlage", text: `Noch kein eigener Text: Plane etwa ${len.median.toLocaleString("de-DE")} Wörter und arbeite die Begriffe ein – wichtige zuerst.` };
   else if (score >= 85) verdict = { level: "good", headline: "Stark!", text: `Dein Text deckt die Themen der Konkurrenz sehr gut ab.${todo ? ` Mit ${todo} kleinen Ergänzungen holst du das letzte Stück raus.` : ""}` };
-  else if (score >= 65) verdict = { level: "mid", headline: "Gute Basis.", text: `${todo} Begriffe fehlen oder sind zu schwach – damit schließt du die Lücke zur Konkurrenz.` };
-  else verdict = { level: "bad", headline: "Hier steckt viel Potenzial drin.", text: `${todo} Begriffe fehlen oder sind zu schwach. Fang mit „Fehlt komplett“ an – das sind die wichtigsten.` };
+  else if (score >= 65) verdict = { level: "mid", headline: "Gute Basis.", text: `${todo} Themen fehlen oder sind zu schwach – fang mit Priorität „hoch“ an.` };
+  else verdict = { level: "bad", headline: "Hier steckt viel Potenzial drin.", text: `${todo} Themen fehlen oder sind zu schwach. Fang mit „Fehlt komplett“ und Priorität „hoch“ an – das nutzen die meisten Top-Artikel.` };
 
   return {
     keyword,
     date: new Date().toISOString(),
     competitorsCompared: comps.length,
+    basis,
     coverageScore: score,
     previousScore: prev ? prev.score : null,
     verdict,
     length: { yours: own ? own.total : null, recommendedMin: len.low, recommendedMax: len.high, competitorMedian: len.median },
     targetsBasedOnWords: own ? Math.max(own.total, len.low) : null,
-    missing: byStatus("missing").map(term),
-    tooFew: byStatus("low").map(term),
-    tooMany: byStatus("over").map(term),
+    missing: byPrio(byStatus("missing")).map((r) => term(r, true)),
+    tooFew: byPrio(byStatus("low")).map((r) => term(r, true)),
+    tooMany: byStatus("over").map((r) => term(r)),
     ok: byStatus("ok").map((r) => r.term),
-    writingPlan: own ? [] : topic.slice(0, 30).map(term),
+    // Familie passt insgesamt, aber die Konkurrenz nutzt wichtige Varianten, die bei dir fehlen (z. B. „Kuhmilch“)
+    variantHints: own
+      ? topic
+          .filter((r) => r.family && (r.status.key === "ok" || r.status.key === "over"))
+          .map((r) => ({ term: r.term, missingVariants: (r.variants || []).filter((v) => v.yourCount === 0 && Number(v.usedBy.split("/")[0]) / comps.length >= 0.5).slice(0, 4) }))
+          .filter((h) => h.missingVariants.length)
+          .slice(0, 6)
+      : [],
+    writingPlan: own ? [] : byPrio(topic).slice(0, 30).map((r) => term(r, true)),
     checks,
   };
 }
@@ -92,12 +120,16 @@ export function termTable(rows, compsCount) {
   return rows.map((r) => ({
     term: r.term,
     forms: r.forms,
+    variants: r.variants || [],
     status: r.status.key,
+    priority: r.priority || null,
     generic: !!r.generic,
+    genericReason: r.reason || null,
     keyness: r.keyness,
     action: ACTION_TXT[r.status.key](r),
     yourCount: r.fOwn,
-    target: r.target,
+    targetMin: r.lo,
+    targetMax: r.hi,
     usedBy: `${r.used}/${compsCount}`,
     competitorAvgCount: Math.round(r.avgCount * 10) / 10,
     wdfIdfCompetitorAvg: Math.round(r.avg * 1000) / 1000,

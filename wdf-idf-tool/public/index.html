@@ -142,7 +142,9 @@
         <h2>So wird gerechnet</h2>
         <p><strong>WDF</strong> = <code>log₂(Häufigkeit + 1) / log₂(Wörter im Text)</code>. Die zehnte Erwähnung zählt viel weniger als die erste, Keyword-Stuffing bringt also nichts.</p>
         <p><strong>IDF</strong> = <code>log₁₀(1 + Dokumente / Dokumente mit dem Begriff)</code>, berechnet über die verglichenen Seiten. Kommerzielle Tools nutzen dafür riesige Web-Datenbanken, deshalb weichen die absoluten Zahlen ab. Die Empfehlungen zeigen aber in dieselbe Richtung.</p>
-        <p><strong>Ziel</strong> = so oft, dass dein WDF dem Durchschnitt der Konkurrenz entspricht. <strong>Zu oft</strong> = mehr als der stärkste Konkurrent.</p>
+        <p><strong>Ziel</strong> ist eine Spanne (z. B. „4–7×“): mittlerer Bereich der Konkurrenz-Seiten, die den Begriff nutzen, umgerechnet auf deine Textlänge. <strong>Zu oft</strong> = deutlich mehr als die Konkurrenz. <strong>Priorität</strong> = wie viele Vergleichsseiten den Begriff nutzen.</p>
+        <p><strong>Begriffs-Familien:</strong> Grundwort, Zusammensetzungen und Wortgruppen (z. B. Milch, Kuhmilch, laktosefreie Milch) werden gemeinsam gezählt – so gibt es keine widersprüchlichen Empfehlungen.</p>
+        <p><strong>Nur Themenwörter:</strong> Verben, Funktionswörter und fremdsprachige Reste werden aussortiert (erkannt u. a. daran, ob die Konkurrenz ein Wort als Substantiv großschreibt).</p>
         <p><strong>Term-Abdeckung</strong> = wie viel vom Ziel du erreichst, gewichtet nach Wichtigkeit des Begriffs.</p>
         <p><strong>Themenbegriffe statt Allerweltswörter:</strong> Jeder Begriff wird mit dem allgemeinen deutschen Wortschatz verglichen. Kommt er in den Top-Artikeln nicht mindestens 6× häufiger vor als in normaler Sprache (z. B. „Zeit“, „bestimmt“), gilt er als allgemein und zählt nicht für Bericht und Score. Wortschatz-Daten: FrequencyWords (CC BY-SA 4.0), Füllwörter: stopwords-iso (MIT).</p>
         <p><strong>Wortformen</strong> werden zusammengeführt (z. B. „Tipp/Tipps“, „Inhalt/Inhalte“). Welche Schreibweisen dahinterstecken, siehst du in der Tabelle.</p>
@@ -273,6 +275,13 @@
 
 
 
+<dialog id="ctx">
+  <h2 id="ctx-title" style="margin-top:0"></h2>
+  <p id="ctx-meta" class="muted small"></p>
+  <ul id="ctx-list" class="ctx-list"></ul>
+  <p class="small muted">So nutzt die Konkurrenz den Begriff – als Anregung, um ihn natürlich in deinen Text einzubauen (nicht kopieren).</p>
+  <div class="actions"><button type="button" id="ctx-close" class="btn">Schließen</button></div>
+</dialog>
 <script type="module" src="app.js"></script>
 <script type="module" src="tools.js"></script>
 </body>

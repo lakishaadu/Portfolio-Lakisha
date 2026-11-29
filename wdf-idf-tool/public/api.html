@@ -110,6 +110,10 @@
   <ul>
     <li><code>report.trend</code>: Suchvolumen, Schwierigkeit, Suchabsicht und <code>season</code> (monatlicher Verlauf, Höhepunkt, Empfehlung, wann überarbeitet werden sollte).</li>
     <li><code>report.content.tips</code>: Was die Top-Artikel anders machen (Format, Aktualität, Bilder, Aufzählungen, Tabellen, Lesbarkeit) und <code>report.content.titleIdeas</code>.</li>
+    <li><code>report.basis</code>: Anzahl Vergleichsseiten und Belastbarkeit (<code>good</code> ab 8, <code>thin</code>, <code>weak</code>) – bei <code>thin</code>/<code>weak</code> Empfehlungen nur als grobe Orientierung nutzen.</li>
+    <li>Jeder Begriff in <code>missing</code>/<code>tooFew</code>/<code>tooMany</code> hat <code>targetMin</code>–<code>targetMax</code> (Zielspanne statt exakter Zahl), <code>priority</code> (<code>hoch</code>/<code>mittel</code>/<code>niedrig</code> = Anteil der Vergleichsseiten, die ihn nutzen), <code>variants</code> (Begriffs-Familie, z. B. Milch → Kuhmilch, laktosefreie Milch) und <code>examples</code> (Beispielsätze der Konkurrenz – als Anregung, nicht kopieren). Reihenfolge = Priorität.</li>
+    <li><code>report.variantHints</code>: Familien, die insgesamt passen, bei denen aber wichtige Varianten fehlen.</li>
+    <li><code>report.checks[].level</code>: <code>ok</code>, <code>warn</code> (knapp daneben) oder <code>no</code>. Das Keyword wird auch in natürlichen Varianten erkannt („Blut im Stuhl bei Katzen“ zählt für „blut im stuhl katze“).</li>
     <li>In <code>terms</code> markiert <code>generic: true</code> allgemeine Wörter (z. B. „Zeit“), die fürs Ranking unwichtig sind. <code>report.missing</code>/<code>tooFew</code> enthalten nur Themenbegriffe.</li>
   </ul>
   <p>Google Trends: <code>POST /api/v1/research/google-trends</code> mit <code>{"keyword": "…"}</code> → 5-Jahres-Verlauf, Vorjahresvergleich, aufsteigende Suchanfragen.</p>

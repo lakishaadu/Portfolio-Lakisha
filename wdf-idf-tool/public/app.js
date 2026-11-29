@@ -1,4 +1,5 @@
 import { evaluate, ACTION_TXT, termTable } from "./report.js";
+import { exampleSentences } from "./analysis.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -289,7 +290,19 @@ function renderReport() {
   const own = !!state.ev.own && state.ev.own.total > 0;
   const date = new Date().toLocaleDateString("de-DE", { day: "2-digit", month: "long", year: "numeric" });
   const list = (items, cls, max) =>
-    items.slice(0, max).map((t) => `<li><span class="t">${esc(t.term)}</span><span class="pill ${cls}">${esc(t.action)}</span></li>`).join("");
+    items
+      .slice(0, max)
+      .map(
+        (t) => `<li><button type="button" class="t term-btn" data-term="${esc(t.term)}" title="Beispielsätze der Konkurrenz anzeigen">${esc(t.term)}</button><span class="meta"><span class="prio ${t.priority}" title="Priorität: ${t.priority} – genutzt von ${t.usedBy} Seiten">${t.usedBy}</span><span class="pill ${cls}">${esc(t.action)}</span></span></li>`
+      )
+      .join("");
+  const basisHtml = r.basis && r.basis.level !== "good" ? `<div class="basis ${r.basis.level}">⚠ ${esc(r.basis.message)}</div>` : "";
+  const hintsHtml = r.variantHints?.length
+    ? `<div class="hints"><h3>Auch diese Varianten nutzen</h3><ul>${r.variantHints
+        .map((h) => `<li><strong>${esc(h.term)}</strong> passt – die Konkurrenz schreibt außerdem: ${h.missingVariants.map((v) => `<button type="button" class="link term-btn" data-term="${esc(v.term)}">${esc(v.term)}</button> <span class="muted">(${v.usedBy})</span>`).join(", ")}</li>`)
+        .join("")}</ul></div>`
+    : "";
+  const icon = { ok: "✓", warn: "!", no: "✗" };
   const level = r.coverageScore >= 80 ? "good" : r.coverageScore >= 60 ? "mid" : "bad";
 
   $("#report").innerHTML = `
@@ -305,6 +318,7 @@ function renderReport() {
           : `<div class="rep-score plan"><div class="rep-score-num">${num(r.length.competitorMedian)}</div><div class="rep-score-lbl">Wörter empfohlen<br><span>${num(r.length.recommendedMin)}–${num(r.length.recommendedMax)}</span></div></div>`
       }
     </div>
+    ${basisHtml}
     <div class="rep-verdict"><strong>${esc(r.verdict.headline)}</strong> ${esc(r.verdict.text)}${
       own && r.length.yours < r.length.recommendedMin
         ? `<br><span class="small">Dein Text hat ${num(r.length.yours)} Wörter, empfohlen sind mindestens ${num(r.length.recommendedMin)}. Die Ziel-Häufigkeiten sind deshalb schon für ${num(r.length.recommendedMin)} Wörter berechnet.</span>`
@@ -316,10 +330,14 @@ function renderReport() {
           ? `<div class="rep-box"><h3>Fehlt komplett <span class="count">${r.missing.length}</span></h3><ul class="terms">${list(r.missing, "missing", 12) || "<li class='muted'>Nichts – sehr gut!</li>"}</ul></div>
              <div class="rep-box"><h3>Zu wenig erwähnt <span class="count">${r.tooFew.length}</span></h3><ul class="terms">${list(r.tooFew, "low", 8) || "<li class='muted'>Nichts – sehr gut!</li>"}</ul>
                ${r.tooMany.length ? `<h3 style="margin-top:14px">Zu oft (Überoptimierung) <span class="count">${r.tooMany.length}</span></h3><ul class="terms">${list(r.tooMany, "over", 6)}</ul>` : ""}</div>
-             <div class="rep-box"><h3>Checks</h3><ul class="checks">${r.checks.map((c) => `<li class="${c.ok ? "ok" : "no"}"><span class="ic">${c.ok ? "✓" : "✗"}</span><span>${esc(c.label)}${c.value ? ` <em>${esc(c.value)}</em>` : ""}</span></li>`).join("")}</ul></div>`
+             <div class="rep-box"><h3>Checks</h3><ul class="checks">${r.checks.map((c) => `<li class="${c.level || (c.ok ? "ok" : "no")}"><span class="ic">${icon[c.level] || (c.ok ? "✓" : "✗")}</span><span>${esc(c.label)}${c.value ? ` <em>${esc(c.value)}</em>` : ""}</span></li>`).join("")}</ul></div>`
           : `<div class="rep-box wide"><h3>Diese Begriffe gehören in deinen Text</h3><ul class="terms cols">${list(r.writingPlan, "plan", 24)}</ul></div>`
       }
-    </div>${insightsHtml(state.project.insights)}${trendHtml(r.trend)}${contentHtml(r.content)}`;
+    </div>
+    ${own ? hintsHtml : ""}
+    <p class="small muted legend-line">Zahl links neben der Empfehlung = wie viele Vergleichsseiten den Begriff nutzen (<span class="prio hoch">hoch</span> ab 70 %, <span class="prio mittel">mittel</span> ab 40 %). Klick auf einen Begriff zeigt Beispielsätze.</p>
+    ${insightsHtml(state.project.insights)}${trendHtml(r.trend)}${contentHtml(r.content)}`;
+  $$("#report .term-btn").forEach((b) => b.addEventListener("click", () => showContext(b.dataset.term)));
 
   const h = state.project.history || [];
   $("#report-hist").innerHTML =
@@ -423,20 +441,27 @@ function renderTable() {
   const own = !!state.ev.own && state.ev.own.total > 0;
   const kw = state.project.keyword.toLowerCase();
   const n = comps.length;
-  const formsHtml = (r) => (r.forms.length > 1 ? `<span class="forms">${esc(r.forms.join(", "))}</span>` : "");
+  const formsHtml = (r) => {
+    const v = (r.variants || []).map((x) => `${x.term} (${x.usedBy})`);
+    const f = r.forms.length > 1 ? r.forms.join(", ") : "";
+    return (f ? `<span class="forms">Formen: ${esc(f)}</span>` : "") + (v.length ? `<span class="forms">Varianten: ${esc(v.join(", "))}</span>` : "");
+  };
+  const range = (r) => (r.lo === r.hi ? `${r.lo}` : `${r.lo}–${r.hi}`);
+  const prio = (r) => (r.priority ? `<span class="prio ${r.priority}">${r.priority}</span>` : "");
   const head = own
-    ? `<tr><th>#</th><th>Begriff</th><th class="num">Konkurrenz Ø<br><small>WDF*IDF</small></th><th class="num">Konkurrenz max</th><th class="num">Du</th><th class="num">Genutzt von</th><th class="num">Du erwähnst</th><th class="num">Ziel</th><th>Empfehlung</th></tr>`
-    : `<tr><th>#</th><th>Begriff</th><th class="num">Konkurrenz Ø<br><small>WDF*IDF</small></th><th class="num">Konkurrenz max</th><th class="num">Genutzt von</th><th class="num">Ø Erwähnungen</th><th class="num">Ziel bei ${num(opts().plannedWords)} Wörtern</th></tr>`;
+    ? `<tr><th>#</th><th>Begriff</th><th>Priorität</th><th class="num">Genutzt von</th><th class="num">Du</th><th class="num">Ziel</th><th>Empfehlung</th><th class="num">WDF*IDF<br><small>Ø / du</small></th></tr>`
+    : `<tr><th>#</th><th>Begriff</th><th>Priorität</th><th class="num">Genutzt von</th><th class="num">Ø Erwähnungen</th><th class="num">Ziel bei ${num(opts().plannedWords)} Wörtern</th></tr>`;
   const body = rows
     .map((r, i) => {
       const cls = (kw && r.term.includes(kw) ? "kw " : "") + (r.generic ? "generic" : "");
-      const tag = r.generic ? ` <span class="pill plan" title="Kommt in normaler Sprache genauso oft vor – fürs Ranking unwichtig">allgemein</span>` : "";
+      const tag = r.generic ? ` <span class="pill plan" title="${esc(r.reason || "allgemeines Wort")} – fürs Ranking unwichtig">${esc(r.reason === "fremdsprachig" ? "fremdsprachig" : "allgemein")}</span>` : "";
       return own
-        ? `<tr class="${cls}" data-status="${r.status.key}" data-generic="${r.generic ? 1 : 0}"><td>${i + 1}</td><td class="term">${esc(r.term)}${tag}${formsHtml(r)}</td><td class="num">${fmt(r.avg)}</td><td class="num">${fmt(r.max)}</td><td class="num">${fmt(r.own)}</td><td class="num">${r.used}/${n}</td><td class="num">${r.fOwn}</td><td class="num">${r.target}</td><td><span class="pill ${r.status.key}">${ACTION_TXT[r.status.key](r)}</span></td></tr>`
-        : `<tr class="${cls}" data-generic="${r.generic ? 1 : 0}"><td>${i + 1}</td><td class="term">${esc(r.term)}${tag}${formsHtml(r)}</td><td class="num">${fmt(r.avg)}</td><td class="num">${fmt(r.max)}</td><td class="num">${r.used}/${n}</td><td class="num">${fmt(r.avgCount, 1)}</td><td class="num">${r.target}×</td></tr>`;
+        ? `<tr class="${cls}" data-status="${r.status.key}" data-generic="${r.generic ? 1 : 0}"><td>${i + 1}</td><td class="term"><button type="button" class="term-btn" data-term="${esc(r.term)}">${esc(r.term)}</button>${tag}${formsHtml(r)}</td><td>${prio(r)}</td><td class="num">${r.used}/${n}</td><td class="num">${r.fOwn}</td><td class="num">${range(r)}</td><td><span class="pill ${r.status.key}">${ACTION_TXT[r.status.key](r)}</span></td><td class="num small muted">${fmt(r.avg, 2)} / ${fmt(r.own, 2)}</td></tr>`
+        : `<tr class="${cls}" data-generic="${r.generic ? 1 : 0}"><td>${i + 1}</td><td class="term"><button type="button" class="term-btn" data-term="${esc(r.term)}">${esc(r.term)}</button>${tag}${formsHtml(r)}</td><td>${prio(r)}</td><td class="num">${r.used}/${n}</td><td class="num">${fmt(r.avgCount, 1)}</td><td class="num">${range(r)}×</td></tr>`;
     })
     .join("");
   $("#table").innerHTML = `<thead>${head}</thead><tbody>${body}</tbody>`;
+  $$("#table .term-btn").forEach((b) => b.addEventListener("click", () => showContext(b.dataset.term)));
   $("#filters").hidden = !own;
   applyFilter();
 }
@@ -551,14 +576,32 @@ function newAnalysis() {
 function exportCsv() {
   const own = !!state.ev.own && state.ev.own.total > 0;
   const t = termTable(state.ev.rows, state.ev.comps.length);
-  const lines = [["Begriff", "Schreibweisen", "Konkurrenz Ø WDF*IDF", "Konkurrenz max WDF*IDF", ...(own ? ["Du WDF*IDF", "Du erwähnst"] : []), "Genutzt von", "Ziel-Erwähnungen", "Empfehlung"]];
-  for (const r of t) lines.push([r.term, r.forms.join(", "), fmt(r.wdfIdfCompetitorAvg), fmt(r.wdfIdfCompetitorMax), ...(own ? [fmt(r.wdfIdfYours), r.yourCount] : []), r.usedBy, r.target, r.action]);
+  const lines = [["Begriff", "Schreibweisen", "Varianten", "Priorität", "Genutzt von", ...(own ? ["Du erwähnst"] : []), "Ziel von", "Ziel bis", "Empfehlung", "Allgemein", "Konkurrenz Ø WDF*IDF", "Konkurrenz max WDF*IDF", ...(own ? ["Du WDF*IDF"] : [])]];
+  for (const r of t) lines.push([r.term, r.forms.join(", "), r.variants.map((v) => v.term).join(", "), r.priority || "", r.usedBy, ...(own ? [r.yourCount] : []), r.targetMin, r.targetMax, r.action, r.generic ? "ja" : "", fmt(r.wdfIdfCompetitorAvg), fmt(r.wdfIdfCompetitorMax), ...(own ? [fmt(r.wdfIdfYours)] : [])]);
   const csv = "﻿" + lines.map((l) => l.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(";")).join("\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
   a.download = `wdf-idf-${state.project.keyword.replace(/[^\p{L}\p{N}]+/gu, "-")}.csv`;
   a.click();
 }
+
+/* ============ Kontext: Beispielsätze der Konkurrenz ============ */
+function showContext(term) {
+  const row = state.ev?.rows.find((r) => r.term === term) || state.ev?.rows.find((r) => (r.variants || []).some((v) => v.term === term));
+  const target = row && row.term !== term ? { term, forms: [term] } : row || { term, forms: [term] };
+  const ex = exampleSentences(state.ev.comps, target, 6);
+  const forms = [...new Set([target.term, ...(target.forms || []), ...((target.variants || []).map((v) => v.term))])].filter(Boolean);
+  const mark = (txt) => {
+    let out = esc(txt);
+    for (const f of forms.sort((a, b) => b.length - a.length)) out = out.replace(new RegExp(`(^|[^\\p{L}])(${esc(f).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})(?=[^\\p{L}]|$)`, "giu"), "$1<mark>$2</mark>");
+    return out;
+  };
+  $("#ctx-title").textContent = `„${term}“ bei der Konkurrenz`;
+  $("#ctx-meta").textContent = row ? `Genutzt von ${row.used}/${state.ev.comps.length} Seiten · Ziel bei dir: ${row.lo === row.hi ? row.lo : row.lo + "–" + row.hi}× · du: ${row.fOwn}×` : "";
+  $("#ctx-list").innerHTML = ex.length ? ex.map((e) => `<li><span>${mark(e.text)}</span><span class="muted small">${esc(e.source)}</span></li>`).join("") : `<li class="muted">Keine passenden Beispielsätze gefunden.</li>`;
+  $("#ctx").showModal();
+}
+$("#ctx-close")?.addEventListener("click", () => $("#ctx").close());
 
 /* ============ Start ============ */
 $("#login-form").addEventListener("submit", login);

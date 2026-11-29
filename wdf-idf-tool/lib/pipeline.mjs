@@ -5,9 +5,11 @@ import { getSettings } from "./settings.mjs";
 import { keywordOverview } from "./research.mjs";
 import { extract, suggestKeywords, detectH2 } from "./extract.mjs";
 import { analyzeText } from "../public/analysis.js";
+import { fetchViaDataForSeo } from "./fallback.mjs";
 
 const MIN_WORDS = 300;
-const CONCURRENCY = 8;
+const CONCURRENCY = 10;
+const MAX_FALLBACK = 8; // höchstens 8 Ersatz-Abrufe über DataForSEO pro Analyse
 const hostOf = (u) => {
   try {
     return new URL(u).hostname.replace(/^www\./, "");
@@ -104,6 +106,32 @@ export async function runPipeline(input, { deadlineMs = 45000 } = {}) {
   };
   await Promise.all(Array.from({ length: CONCURRENCY }, worker));
 
+  // Ersatz-Abruf über DataForSEO für blockierte/JavaScript-Seiten, wenn noch Seiten fehlen
+  const retry = competitors
+    .filter((c) => c.status === "error" || (c.status === "filtered" && /^Zu wenig Text/.test(c.reason || "")))
+    .slice(0, MAX_FALLBACK);
+  let fallbackUsed = 0;
+  if (usedCount() < target && retry.length && Date.now() - start < deadlineMs) {
+    let j = 0;
+    const fbWorker = async () => {
+      while (j < retry.length && usedCount() < target && Date.now() - start < deadlineMs + 8000) {
+        const c = retry[j++];
+        const before = c.reason;
+        try {
+          fallbackUsed++;
+          const fb = await fetchViaDataForSeo(c.url);
+          const words = analyzeText(fb.text, false).total;
+          if (words < MIN_WORDS) Object.assign(c, { reason: `${before} – auch über DataForSEO nur ${words} Wörter` });
+          else Object.assign(c, { status: "used", words, text: fb.text, h2: fb.h2, title: c.title || fb.title, via: "dataforseo", reason: "" });
+        } catch (err) {
+          Object.assign(c, { reason: `${before} (Ersatz-Abruf: ${err.message})` });
+          if (err.status === 402) break; // Budget erreicht
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: 6 }, fbWorker));
+  }
+
   // Überzählige (in Google-Reihenfolge) als Reserve, Ungeladene markieren
   let n = 0;
   for (const c of competitors) {
@@ -111,5 +139,6 @@ export async function runPipeline(input, { deadlineMs = 45000 } = {}) {
     if (c.status === "pending" || c.status === "loading") Object.assign(c, { status: "reserve", reason: "Nicht geladen" });
   }
 
-  return { keyword, autoKeyword, suggestions, own, competitors, cost, insights, targetCompetitors: target, seconds: Math.round((Date.now() - start) / 1000) };
+  cost = cost == null ? null : Math.round(cost * 10000) / 10000;
+  return { keyword, autoKeyword, suggestions, own, competitors, cost, insights, fallbackUsed, targetCompetitors: target, seconds: Math.round((Date.now() - start) / 1000) };
 }

@@ -11,7 +11,7 @@ const BLOCKED = [
   ["etsy.", "Marktplatz"], ["aliexpress.", "Marktplatz"], ["temu.", "Marktplatz"], ["shein.", "Shop"], ["mediamarkt.", "Shop"],
   ["saturn.de", "Shop"], ["ikea.", "Shop"], ["obi.de", "Shop"], ["hornbach.", "Shop"], ["bauhaus.", "Shop"], ["douglas.", "Shop"],
   ["dm.de", "Shop"], ["rossmann.", "Shop"], ["lidl.", "Shop"], ["aldi", "Shop"], ["thalia.", "Shop"], ["booking.com", "Buchungsportal"],
-  ["kleinanzeigen.", "Kleinanzeigen"], ["shop-apotheke.", "Shop"], ["docmorris.", "Shop"], ["galaxus.", "Shop"], ["conrad.", "Shop"],
+  ["kleinanzeigen.", "Kleinanzeigen"], ["medpets.", "Shop"], ["bitiba.", "Shop"], ["tierarzt24.", "Shop"], ["mytheresa.", "Shop"], ["breuninger.", "Shop"], ["hm.com", "Shop"], ["tchibo.", "Shop"], ["real.de", "Marktplatz"], ["notebooksbilliger.", "Shop"], ["alternate.", "Shop"], ["cyberport.", "Shop"], ["apotheke", "Shop"], ["urbia.", "Forum"], ["netmoms.", "Forum"], ["paradisi.", "Forum"], ["motor-talk.", "Forum"], ["wer-weiss-was.", "Forum"], ["cosmiq.", "Forum"], ["tiktok.", "Social Media"], ["threads.net", "Social Media"], ["shop-apotheke.", "Shop"], ["docmorris.", "Shop"], ["galaxus.", "Shop"], ["conrad.", "Shop"],
   // Video, Social, Foren, Q&A
   ["youtube.", "Video"], ["youtu.be", "Video"], ["vimeo.", "Video"], ["tiktok.", "Social Media"], ["instagram.", "Social Media"],
   ["facebook.", "Social Media"], ["pinterest.", "Social Media"], ["linkedin.", "Social Media"], ["twitter.", "Social Media"], ["x.com", "Social Media"],
@@ -90,7 +90,20 @@ export async function resolveRedirect(url) {
   return null;
 }
 
+// Foren, Communities und Frage-Portale erkennen (an Domain oder Pfad)
+const FORUM_HOST = /(^|\.)(forum|foren|community|talk|board|boards)\.|forum|community/i;
+const FORUM_PATH = /\/(forum|foren|community|thread|threads|topic|topics|questions|fragen|frage|board|discussion|diskussion|showthread)(\/|\.|$|-)/i;
+
 export function blockReason(url) {
+  try {
+    const u = new URL(url);
+    if (FORUM_HOST.test(u.hostname) || FORUM_PATH.test(u.pathname)) return "Forum/Community";
+    if (/\/(shop|produkt|product|products|p|dp|artikel-nr|kaufen)\//i.test(u.pathname) && /\d{4,}/.test(u.pathname)) return "Shop-/Produktseite";
+  } catch {}
+  return blockReasonDomain(url);
+}
+
+function blockReasonDomain(url) {
   let host;
   try {
     host = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
@@ -132,7 +145,7 @@ async function resolveUrl(rawUrl) {
  * Google-Ergebnisse (google.de, Deutsch, Desktop) inkl. Nutzerfragen, KI-Übersicht und Featured Snippet.
  * ownDomains: eigene Domains, um die eigene Position zu finden.
  */
-export async function fetchSerp(keyword, { depth = 40, ownDomains = [], area = "analyse", resolveAll = true } = {}) {
+export async function fetchSerp(keyword, { depth = 50, ownDomains = [], area = "analyse", resolveAll = true } = {}) {
   const { result, cost } = await dfsLive("/v3/serp/google/organic/live/advanced", { keyword, location_code: 2276, language_code: "de", device: "desktop", depth }, { area });
   const all = result?.items || [];
   const organic = all.filter((i) => i.type === "organic" && i.url);
